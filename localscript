@@ -1,0 +1,282 @@
+-- Connected Discord-GitHub
+
+-- Services
+local rs = game:GetService("ReplicatedStorage")
+local rf = game:GetService("ReplicatedFirst")
+local plrs = game:GetService("Players")
+local runs = game:GetService("RunService")
+local tweens = game:GetService("TweenService")
+local uis = game:GetService("UserInputService")
+
+-- Folders
+local modules = rs:WaitForChild("Modules")
+local remotes = rs:WaitForChild("Remotes")
+local assets = rf.Assets
+
+-- Subfolders
+local gunsFolder = assets.Guns
+local animations = assets.Animations
+
+-- Modules
+local gunMod = require(modules:WaitForChild("GunModule"))
+local springMod = require(modules:WaitForChild("SpringModule"))
+
+-- SpringModule Instances
+local recoilSpring = springMod.new()
+local bobbleSpring = springMod.new()
+local swayingSpring = springMod.new()
+
+-- Player
+local player = plrs.LocalPlayer
+local char = player.Character or player.CharacterAdded:Wait()
+local hum = char:FindFirstChildOfClass("Humanoid")
+local rootPart = hum.RootPart
+local animator = hum:FindFirstChildOfClass("Animator")
+local mouse = player:GetMouse()
+local camera = workspace.CurrentCamera
+
+local aimEvent = Instance.new("BindableEvent", camera)
+aimEvent.Name = "Aim"
+
+uis.MouseIconEnabled = false
+
+local equipped = nil
+local canSwitch = true
+
+_G.primary = player:GetAttribute("Primary")
+_G.primary_mag = gunsFolder:FindFirstChild(_G.primary):GetAttribute("Ammo")
+_G.primary_ammo = _G.primary_mag
+_G.primary_type = gunsFolder:FindFirstChild(_G.primary):GetAttribute("Type")
+
+_G.secondary = player:GetAttribute("Secondary")
+_G.secondary_mag = gunsFolder:FindFirstChild(_G.secondary):GetAttribute("Ammo")
+_G.secondary_ammo = _G.secondary_mag
+_G.secondary_type = gunsFolder:FindFirstChild(_G.secondary):GetAttribute("Type")
+
+_G.equipped = nil
+_G.equipped_type = nil
+_G.ammo = nil
+_G.max_ammo = nil
+
+_G.crosshair = ""
+_G.hitmark = false
+
+_G.shooting = false
+_G.reloading = false
+_G.aiming = false
+
+-- Main
+local function rayCast(origin : Vector3, direction : Vector3)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = {workspace.Guns, workspace.Projectiles, plrs.LocalPlayer.Character}
+
+	local ray = workspace:Raycast(origin, direction, rayParams)
+
+	return ray
+end
+
+local function newGun(gunName : string)
+	workspace.Guns:ClearAllChildren()
+	
+	local connections = {}
+	
+	local gun = gunsFolder:FindFirstChild(gunName):Clone()
+	local viewmodel = assets.Viewmodel:Clone()
+	local aimAlpha = Instance.new("NumberValue", gun)
+	aimAlpha.Name = "AimAlpha"
+
+	viewmodel.Parent = workspace.Guns
+
+	camera.FieldOfView = 70
+	_G.crosshair = gun:GetAttribute("Cursor")
+	
+	local updCon
+	updCon = runs.RenderStepped:Connect(function(dt)		
+		gunMod.updateViewmodel(gun, viewmodel, dt, recoilSpring, bobbleSpring, swayingSpring)
+		viewmodel.LeftArm.Color = char["Left Arm"].Color
+		viewmodel.RightArm.Color = char["Right Arm"].Color
+	end)
+	table.insert(connections, updCon)
+
+	--gunMod.weldGun(gun)
+	gunMod.equip(viewmodel, gun)
+	local idle = viewmodel.AnimationController:LoadAnimation(gun.Animations.Arms.Idle)
+	idle:Play()
+
+	local sprint = viewmodel.AnimationController:LoadAnimation(gun.Animations.Arms.Sprint)
+
+	-- Input
+	local trigger = false
+	local aim = true
+	local canFire = true
+	local reloading = false
+	
+	local inputBegan
+	inputBegan = uis.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			trigger = true
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 and not reloading then
+			aim = true
+			_G.aiming = true
+			aimEvent:Fire(true)
+
+			_G.can_sprint = false
+			_G.walk_speed = 7
+
+			tweens:Create(aimAlpha, TweenInfo.new(gun:GetAttribute("AimTime")), {Value = 1}):Play()
+		elseif input.KeyCode == Enum.KeyCode.R and not reloading and not trigger then
+			canFire = false
+
+			reloading = true
+
+			gun.Sounds.Reload:Play()
+			tweens:Create(aimAlpha, TweenInfo.new(gun:GetAttribute("AimTime")), {Value = 0}):Play()
+			
+			for i = _G.ammo, _G.max_ammo do
+				if _G.equipped ~= gun.Name then return end
+				
+				task.wait(0.1)
+			end
+			
+			_G.ammo = gun:GetAttribute("Magazine")
+			canFire = true
+			reloading = false
+		end
+	end)
+	table.insert(connections, inputBegan)
+	
+	local inputEnded
+	inputEnded = uis.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			trigger = false
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			aim = false
+			
+			_G.aiming = false
+			aimEvent:Fire(false)
+
+			_G.can_sprint = true
+			_G.walk_speed = 11
+
+			tweens:Create(aimAlpha, TweenInfo.new(gun:GetAttribute("AimTime")), {Value = 0}):Play()
+		end
+	end)
+	table.insert(connections, inputEnded)
+
+	local heartbeat
+	heartbeat = runs.Heartbeat:Connect(function(dt)
+		_G.reloading = reloading
+		
+		if trigger and canFire and _G.ammo > 0 and not _G.sprinting then
+			canFire = false
+
+			_G.ammo -= 1
+			_G.shooting = true
+			
+			gunMod.cast(viewmodel, gun, gun.Components.Muzzle.Position + CFrame.new(gun.Components.Muzzle.Position, mouse.Hit.Position).LookVector * (gun.Components.Muzzle.Position - mouse.Hit.Position).Magnitude, 750)
+			
+			local fire : AnimationTrack = viewmodel.AnimationController:LoadAnimation(gun.Animations.Arms.Fire)
+			fire:Play(0)
+			--hum.WalkSpeed = 7
+			task.delay(0.2, function()
+				_G.shooting = false
+			end)
+
+			recoilSpring:shove(Vector3.new(1, math.random(-0.7, 0.7), 5) * gun:GetAttribute("Recoil"))
+			task.delay(0.25, function()
+				recoilSpring:shove(Vector3.new(-1, math.random(-0.7, 0.7), -5) * gun:GetAttribute("Recoil"))
+			end)
+
+			if gun:GetAttribute("Auto") then
+				task.delay(gun:GetAttribute("FireRate"), function()
+					canFire = true
+				end)
+			else
+				trigger = false
+
+				task.delay(gun:GetAttribute("FireRate"), function()
+					canFire = true
+				end)
+			end
+		elseif trigger and _G.ammo <= 0 and canFire then
+			gun.Sounds.Empty:Play()
+			trigger = false
+			canFire = false
+			
+			task.delay(0.1, function()
+				canFire = true
+			end)
+		end
+	end)
+	table.insert(connections, heartbeat)
+	
+	local walked
+	walked = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+		if _G.shooting then
+			sprint:Stop()
+		end
+		
+		if hum.WalkSpeed == 28 then
+			tweens:Create(aimAlpha, TweenInfo.new(gun:GetAttribute("AimTime")), {Value = 0}):Play()
+			sprint:Play(.25)
+			idle:Stop(.25)
+		else
+			idle:Play(.1)
+			if _G.shooting then
+				sprint:Stop(.05)
+			else
+				sprint:Stop(.11)
+			end
+		end
+	end)
+	table.insert(connections, walked)
+	
+	viewmodel.Destroying:Once(function()
+		for _, con in pairs(connections) do
+			con:Disconnect()
+		end
+	end)
+end
+
+uis.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	
+	if input.KeyCode == Enum.KeyCode.One and equipped ~= 1 and canSwitch then
+		canSwitch = false
+		task.delay(0.1, function()
+			canSwitch = true
+		end)
+		
+		equipped = 1
+		
+		if _G.equipped then
+			_G.secondary_ammo = _G.ammo
+		end
+		
+		_G.equipped = _G.primary
+		_G.equipped_type = _G.primary_type
+		_G.ammo = _G.primary_ammo
+		_G.max_ammo = gunsFolder:FindFirstChild(_G.equipped):GetAttribute("Ammo")
+		
+		newGun(_G.equipped)
+	elseif input.KeyCode == Enum.KeyCode.Two and equipped ~= 2 and canSwitch then
+		canSwitch = false
+		task.delay(0.1, function()
+			canSwitch = true
+		end)
+
+		equipped = 2
+		
+		if _G.equipped then
+			_G.primary_ammo = _G.ammo
+		end
+		
+		_G.equipped = _G.secondary
+		_G.equipped_type = _G.secondary_type
+		_G.ammo = _G.secondary_ammo
+		_G.max_ammo = gunsFolder:FindFirstChild(_G.equipped):GetAttribute("Ammo")
+		
+		newGun(_G.equipped)
+	end
+end)
